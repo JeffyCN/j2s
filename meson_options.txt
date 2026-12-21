@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Jeffy Chen <jeffy.chen@rock-chips.com>
+
+option('tests', type: 'feature', value: 'auto',
+  description: 'Build and register unit test suites (default: enabled unless subproject)')
+option('examples', type: 'feature', value: 'auto',
+  description: 'Build and register example programs (default: enabled unless subproject)')
+option('m4_examples', type: 'feature', value: 'auto',
+  description: 'Build m4/shell template example programs (requires m4 and bc)')
+option('bench', type: 'feature', value: 'auto',
+  description: 'Build and register the performance benchmark (default: enabled unless subproject)')

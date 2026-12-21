@@ -1,0 +1,6 @@
+{
+	"name":	"dev0",
+	"mode":	"DEV_MANUAL",
+	"channels":	[1, 2],
+	"gain":	1.5
+}

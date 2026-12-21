@@ -1,0 +1,28 @@
+# Build artifacts
+build/
+build-*/
+_build/
+*.o
+*.a
+*.so
+*.so.*
+*.dylib
+*.dll
+*.exe
+*.run
+/parser
+/dump
+j2s-parser
+j2s-dump
+
+# Python bytecode
+__pycache__/
+*.pyc
+
+# Generated desc tables
+j2s_generated*
+.output.h
+.stripped.h
+output.h
+.j2s_template*
+examples/*/.input.h

@@ -1,0 +1,234 @@
+/*
+ * SPDX-License-Identifier: MIT
+ * Copyright (c) 2026 Jeffy Chen <jeffy.chen@rock-chips.com>
+ */
+
+#ifndef J2S_TYPES_H
+#define J2S_TYPES_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+
+/* Library version */
+#define J2S_VERSION "1.0.0"
+
+/* Descriptor name/line limits */
+#define J2S_MAX_NAME 64
+
+/* Member type classification */
+typedef enum {
+	J2S_TYPE_INT_8 = 1,
+	J2S_TYPE_UINT_8,
+	J2S_TYPE_INT_16,
+	J2S_TYPE_UINT_16,
+	J2S_TYPE_INT_32,
+	J2S_TYPE_UINT_32,
+	J2S_TYPE_INT_64,
+	J2S_TYPE_UINT_64,
+	J2S_TYPE_FLOAT,
+	J2S_TYPE_DOUBLE,
+	J2S_TYPE_STRING, /* For char * | char [] */
+	J2S_TYPE_STRUCT,
+	J2S_TYPE_BOOL,
+} j2s_type;
+
+/* Member shape flags */
+typedef enum {
+	J2S_FLAG_ARRAY		= 1 << 0,
+	J2S_FLAG_POINTER	= 1 << 1,
+	J2S_FLAG_DEP_ARRAY	= 1 << 2, /* int array[1][2] */
+	J2S_FLAG_DEP_POINTER	= 1 << 3, /* char ** */
+	J2S_FLAG_ARRAY_POINTER	= 1 << 4, /* typedef int (*array_ptr_int)[4] */
+} j2s_flag;
+
+#define J2S_IS_SIMPLE_STRING(obj) \
+	((obj)->type == J2S_TYPE_STRING && \
+	 ((obj)->flags == J2S_FLAG_ARRAY || (obj)->flags == J2S_FLAG_POINTER))
+
+#define J2S_IS_ARRAY(obj) \
+	(((obj)->flags & J2S_FLAG_ARRAY) && \
+	 !((obj)->flags & J2S_FLAG_ARRAY_POINTER))
+
+#define J2S_IS_POINTER(obj) \
+	(((obj)->flags & J2S_FLAG_POINTER) && !J2S_IS_ARRAY(obj))
+
+/* Unified error codes (0 = success, negative = categorized error) */
+typedef enum {
+	J2S_OK		=  0,
+	J2S_ERR_PARAM	= -1,  /* NULL pointer or invalid argument */
+	J2S_ERR_PARSE	= -2,  /* JSON syntax error or unknown struct/field */
+	J2S_ERR_IO	= -3,  /* File open/read/write/fsync/rename failure */
+	J2S_ERR_NOMEM	= -4,  /* Memory allocation failure */
+	J2S_ERR_DEPTH	= -5,  /* Nesting exceeded max_depth */
+	J2S_ERR_SCHEMA	= -6,  /* Descriptor table validation or cycle error */
+	J2S_ERR_RANGE	= -7,  /* Out-of-range integer/index/enum in strict mode */
+	J2S_ERR_CACHE	= -8,  /* Cache magic/version/auth/name/size mismatch */
+	J2S_ERR_TYPE	= -9,  /* JSON value type incompatible with C member */
+	J2S_ERR_ALIAS	= -10, /* Duplicate pointer registration / ownership alias */
+} j2s_err_t;
+
+/* Floating-point serialization precision mode */
+typedef enum {
+	J2S_FLOAT_LEGACY = 0, /* Default: %1.6g (6 significant digits, legacy parity) */
+	J2S_FLOAT_SHORTEST  = 1, /* Exact shortest roundtrip (Schubfach binary32/binary64) */
+} j2s_float_mode_t;
+
+/* Library diagnostic log levels */
+typedef enum {
+	J2S_LOG_DEBUG = 0,
+	J2S_LOG_INFO  = 1,
+	J2S_LOG_WARN  = 2,
+	J2S_LOG_ERROR = 3,
+	J2S_LOG_NONE  = 4,
+} j2s_log_level_t;
+
+/* Custom library diagnostic log callback */
+typedef void (*j2s_log_fn)(void *user, j2s_log_level_t level,
+			   const char *file, int line, const char *func,
+			   const char *msg);
+
+/* Hard safety bounds */
+#define J2S_DEFAULT_MAX_DEPTH	64u
+#define J2S_MIN_MAX_DEPTH	1u
+#define J2S_MAX_MAX_DEPTH	256u
+#define J2S_MAX_INPUT_SIZE	(64u * 1024u * 1024u)
+#define J2S_MAX_JSON_NODES	(4u * 1024u * 1024u)
+#define J2S_CACHE_MAX_AUTH	4096u
+#define J2S_CACHE_MAX_RECORDS	65536u
+#define J2S_CACHE_MAX_BYTES	(64u * 1024u * 1024u)
+
+/* Custom allocator hooks for dynamic struct member allocations */
+typedef struct j2s_alloc_hooks {
+	void *(*alloc_fn)(void *user, size_t size);
+	void  (*free_fn)(void *user, void *ptr);
+	void *user;
+} j2s_alloc_hooks_t;
+
+/* Per-call JSON dump options */
+typedef struct j2s_dump_opts {
+	bool pretty;
+	bool dump_desc;
+	bool dump_enums;
+	j2s_float_mode_t float_mode;
+} j2s_dump_opts_t;
+
+/* Detailed parse/conversion error location */
+typedef struct j2s_parse_err {
+	j2s_err_t code;
+	size_t offset;
+	uint32_t line;
+	uint32_t col;
+	char msg[80];
+} j2s_parse_err_t;
+
+/* Descriptor table member entry (aligned, immutable at runtime) */
+typedef struct j2s_obj {
+	const char *name;
+	uint8_t type;
+	uint8_t flags;
+	uint16_t _pad0;
+
+	uint32_t offset;	 /* Offset in parent struct */
+	uint32_t elem_size;	 /* Outer element stride */
+	uint32_t num_elem;	 /* Outer fixed array count (1 for scalar/ptr) */
+	uint32_t base_elem_size; /* Inner element size for 2D/dep/array_ptr */
+
+	int32_t next_index;	 /* Next sibling member index (-1 if last) */
+	int32_t struct_index;	 /* Target struct index for J2S_TYPE_STRUCT */
+	int32_t enum_index;	 /* Target enum index (-1 if non-enum) */
+	int32_t len_index;	 /* Sibling <name>_len index for dynamic arrays */
+} j2s_obj;
+
+/* Descriptor table struct entry */
+typedef struct j2s_struct {
+	const char *name;
+	int32_t child_index;	 /* First member index (-1 if empty) */
+	uint32_t struct_size;	 /* Optional sizeof(T); 0 = compute via the legacy unpadded rule */
+} j2s_struct;
+
+/* Descriptor table enum value entry */
+typedef struct j2s_enum_value {
+	const char *name;
+	int32_t value;
+} j2s_enum_value;
+
+/* Descriptor table enum entry */
+typedef struct j2s_enum {
+	const char *name;
+	int32_t value_index;
+	int32_t num_value;
+} j2s_enum;
+
+/* Self-contained immutable schema bundle generated by tools/parser */
+typedef struct j2s_schema {
+	uint32_t magic;
+	int32_t root_index;
+	int32_t num_obj;
+	int32_t num_struct;
+	int32_t num_enum;
+	int32_t num_enum_value;
+	int32_t num_desc;
+	const j2s_obj *objs;
+	const j2s_struct *structs;
+	const j2s_enum *enums;
+	const j2s_enum_value *enum_values;
+	const char *const *descs;
+} j2s_schema_t;
+
+/* Multi-struct dump input pair (terminated by {NULL, NULL}) */
+typedef struct j2s_struct_info {
+	const char *name;
+	const void *ptr;
+} j2s_struct_info;
+
+/*
+ * Runtime conversion context.
+ * Descriptor tables are strictly const; const operations never mutate
+ * j2s_ctx fields (per-thread diagnostics live in _Thread_local storage).
+ */
+typedef struct j2s_ctx {
+	int magic;
+
+	int num_obj;
+	const j2s_obj *objs;
+
+	int num_struct;
+	const j2s_struct *structs;
+
+	int num_enum;
+	const j2s_enum *enums;
+
+	int num_enum_value;
+	const j2s_enum_value *enum_values;
+
+	int num_desc;
+	const char *const *descs;
+
+	int root_index;
+
+	bool format_json;
+	bool dump_desc;
+	bool dump_enums;
+	bool manage_data;
+
+	/* configuration (set prior to concurrent use) */
+	bool strict_mode;
+	uint8_t float_mode;
+	uint16_t max_depth;
+	j2s_alloc_hooks_t hooks;
+
+	/* Opaque runtime index + ownership tracker (j2s_runtime_t *) */
+	void *priv;
+} j2s_ctx;
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* J2S_TYPES_H */

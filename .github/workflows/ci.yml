@@ -1,0 +1,162 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Jeffy Chen <jeffy.chen@rock-chips.com>
+name: CI
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  pull_request:
+
+jobs:
+  build-and-check:
+    name: Meson Strict Warnings, Regression, Install & Benchmark (${{ matrix.cc }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [ gcc, clang ]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: sudo apt-get update && sudo apt-get install -y meson ninja-build pkg-config m4 bc clang
+
+      - name: Configure and build (static, -Dwerror=true)
+        env:
+          CC: ${{ matrix.cc }}
+        run: |
+          meson setup build -Dwerror=true -Dm4_examples=enabled
+          meson compile -C build
+
+      - name: Full 30-suite regression (15 unit tests + 15 examples)
+        run: meson test -C build --print-errorlogs
+
+      - name: Shared library build & test (including -Wl,-Bsymbolic-functions)
+        env:
+          CC: ${{ matrix.cc }}
+          LDFLAGS: -Wl,-Bsymbolic-functions
+        run: |
+          meson setup build-shared -Ddefault_library=shared -Dwerror=true -Dm4_examples=enabled
+          meson compile -C build-shared
+          meson test -C build-shared --print-errorlogs
+
+      - name: Both-libraries build smoke check
+        env:
+          CC: ${{ matrix.cc }}
+        run: |
+          meson setup build-both -Ddefault_library=both -Dwerror=true -Dtests=disabled -Dexamples=disabled -Dbench=disabled
+          meson compile -C build-both
+
+      - name: Install, pkg-config link & standalone C11 header check (-Wpedantic -Werror)
+        run: |
+          for bdir in build build-shared; do
+            STAGE="/tmp/j2s-stage-${bdir}"
+            rm -rf "$STAGE"
+            meson install -C "$bdir" --destdir "$STAGE"
+            test ! -e "$STAGE/usr/local/include/j2s/common.h"
+            PC_DIR=$(dirname "$(find "$STAGE" -name j2s.pc | head -n 1)")
+            PKG_CONFIG_SYSROOT_DIR="$STAGE" PKG_CONFIG_PATH="$PC_DIR" pkg-config --validate j2s
+            for h in j2s.h j2s_types.h j2s_json.h j2s_compat.h; do
+              echo "#include \"$h\"" | ${{ matrix.cc }} -std=c11 -Wall -Wextra -Wpedantic -Werror -I"$STAGE/usr/local/include/j2s" -x c - -fsyntax-only
+            done
+            cat << 'EOF' > /tmp/pc_smoke.c
+          #include "j2s.h"
+          int main(void) { return j2s_strerror(J2S_OK)[0] ? 0 : 1; }
+          EOF
+            ${{ matrix.cc }} -std=c11 -Wall -Wextra -Werror /tmp/pc_smoke.c \
+              $(PKG_CONFIG_SYSROOT_DIR="$STAGE" PKG_CONFIG_PATH="$PC_DIR" pkg-config --cflags --libs j2s) \
+              -o /tmp/pc_smoke
+            if [ "$bdir" = "build-shared" ]; then
+              LIB_DIR=$(dirname "$(find "$STAGE" -name 'libj2s.so*' | head -n 1)")
+              LD_LIBRARY_PATH="$LIB_DIR" /tmp/pc_smoke
+            else
+              /tmp/pc_smoke
+            fi
+            rm -rf "$STAGE" /tmp/pc_smoke /tmp/pc_smoke.c
+          done
+
+      - name: Meson subproject consumer smoke test
+        env:
+          CC: ${{ matrix.cc }}
+        run: |
+          SP=/tmp/j2s-subproj-ci
+          rm -rf "$SP" && mkdir -p "$SP/subprojects"
+          ln -s "$PWD" "$SP/subprojects/j2s"
+          cat << 'EOF' > "$SP/app.c"
+          #include "j2s.h"
+          int main(void) { return j2s_strerror(J2S_OK)[0] ? 0 : 1; }
+          EOF
+          cat << 'EOF' > "$SP/meson.build"
+          project('consumer', 'c', default_options: ['c_std=gnu11', 'warning_level=2', 'werror=true'])
+          j2s_dep = dependency('j2s')
+          j2s_parser = find_program('j2s-parser')
+          exe = executable('app', 'app.c', dependencies: [j2s_dep])
+          test('smoke', exe)
+          EOF
+          meson setup "$SP/build" "$SP"
+          meson compile -C "$SP/build"
+          meson test -C "$SP/build" --print-errorlogs
+          meson install -C "$SP/build" --destdir "$SP/stage"
+          test ! -e "$SP/stage/usr/local/bin/j2s-parser"
+          test ! -e "$SP/stage/usr/local/include/j2s/j2s.h"
+          meson setup "$SP/build-both" "$SP" -Dj2s:default_library=both
+          meson compile -C "$SP/build-both"
+          meson install -C "$SP/build-both" --destdir "$SP/stage-both"
+          test ! -e "$SP/stage-both/usr/local/bin/j2s-parser"
+          test ! -e "$SP/stage-both/usr/local/include/j2s/j2s.h"
+          test -z "$(find "$SP/stage-both" -name 'libj2s.a' 2>/dev/null)"
+          test -n "$(find "$SP/stage-both" -name 'libj2s.so*' 2>/dev/null)"
+          rm -rf "$SP"
+
+      - name: Verification gates (Gates 0..4)
+        if: matrix.cc == 'gcc'
+        run: bash tools/verify_gates.sh
+
+      - name: Benchmark smoke test
+        run: meson test -C build --benchmark --verbose
+
+  asan-ubsan:
+    name: AddressSanitizer & UndefinedBehaviorSanitizer
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: sudo apt-get update && sudo apt-get install -y meson ninja-build m4 bc
+
+      - name: Run ASan + UBSan gate (strict LSan)
+        env:
+          CC: gcc
+          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: |
+          meson setup build-asan -Db_sanitize=address,undefined -Dwerror=true -Dm4_examples=enabled
+          meson compile -C build-asan
+          meson test -C build-asan --print-errorlogs
+
+  tsan:
+    name: ThreadSanitizer (8-Thread Shared Context)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: sudo apt-get update && sudo apt-get install -y meson ninja-build m4 bc
+
+      - name: Run TSan gate
+        env:
+          CC: gcc
+          TSAN_OPTIONS: halt_on_error=1
+        run: |
+          meson setup build-tsan -Db_sanitize=thread -Dwerror=true -Dexamples=disabled -Dbench=disabled
+          if setarch "$(uname -m)" -R true >/dev/null 2>&1; then
+            setarch "$(uname -m)" -R meson compile -C build-tsan
+            setarch "$(uname -m)" -R meson test -C build-tsan --suite unit --print-errorlogs
+          else
+            meson compile -C build-tsan
+            meson test -C build-tsan --suite unit --print-errorlogs
+          fi
